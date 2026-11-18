@@ -6,7 +6,13 @@ import torch
 from nucleus.models import load_model
 from nucleus.models.nucleus2_moe import Nucleus2MoE
 from nucleus.testing.flashx import random_forecast_batch
-from nucleus.training.checkpoint import BEST_CHECKPOINT, LAST_CHECKPOINT, CheckpointManager, restore_training
+from nucleus.training.checkpoint import (
+    BEST_CHECKPOINT,
+    LAST_CHECKPOINT,
+    CheckpointManager,
+    load_model_weights,
+    restore_training,
+)
 from nucleus.training.logger import MetricLogger
 from nucleus.training.loop import LoopSettings, NonFiniteValidationError, fit, validate
 from nucleus.training.optim import build_optimization
@@ -70,6 +76,28 @@ def test_checkpoints_resume_the_step_and_rebuild_the_model(moe_training, tmp_pat
 
     loaded = load_model(tmp_path / LAST_CHECKPOINT)
     assert loaded.normalizer.statistics == moe_training.model.normalizer.statistics
+
+
+def test_finetuning_loads_the_weights_but_starts_the_optimizer_and_step_afresh(moe_training, tmp_path):
+    optimization = build_optimization(moe_training.model, OPTIM, SCHEDULER, max_steps=3)
+    checkpoints = CheckpointManager(tmp_path, moe_training.model, optimization, config={})
+    fit(moe_training, _batches(), _batches(1), optimization, _settings(), MetricLogger(), torch.device("cpu"), checkpoints)
+    trained = {name: value.clone() for name, value in moe_training.model.state_dict().items() if torch.is_tensor(value)}
+
+    with torch.no_grad():
+        for parameter in moe_training.model.parameters():
+            parameter.zero_()
+    fresh_optimization = build_optimization(moe_training.model, OPTIM, SCHEDULER, max_steps=2)
+    load_model_weights(tmp_path / LAST_CHECKPOINT, moe_training.model)
+    for name, value in moe_training.model.state_dict().items():
+        if torch.is_tensor(value):
+            assert torch.equal(value, trained[name]), name
+    assert all(optimizer.state_dict()["state"] == {} for optimizer in fresh_optimization.optimizers)
+
+    finetuned = fit(
+        moe_training, _batches(), None, fresh_optimization, _settings(max_steps=2), MetricLogger(), torch.device("cpu")
+    )
+    assert finetuned.step == 2
 
 
 def test_validate_averages_the_metrics_over_batches(moe_training):
