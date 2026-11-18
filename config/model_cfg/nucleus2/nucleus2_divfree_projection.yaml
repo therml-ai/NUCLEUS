@@ -11,8 +11,8 @@ params:
   natten_kernel_size: 5
   patching: "Linear"
   activation_dtype: "bfloat16"
-  # hold the temperature at saturation on the interface and at the heater temperature
-  # on the heater; fixed at init, since it sets what the network learns
+  # hold the temperature at saturation on the interface; fixed at init, since it sets
+  # what the network learns
   use_temperature_ansatz: false
   # physics in the forward pass
   use_sdf_reinit: false

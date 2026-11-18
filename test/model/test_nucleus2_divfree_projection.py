@@ -81,9 +81,8 @@ def test_temperature_ansatz_uses_the_normalized_saturation_temperature():
 
     # flashx_config: (sat_temp - bulk_temp) / (wall_temp_scale - bulk_temp) = 8 / 20
     expected = (0.4 - 0.3) / 2.0
-    # the last column is past the heater's x extent, out of its band
-    far_from_heater = output.prediction.fields["temperature"][..., -1]
-    torch.testing.assert_close(far_from_heater, torch.full_like(far_from_heater, expected), atol=1e-4, rtol=0)
+    temperature = output.prediction.fields["temperature"]
+    torch.testing.assert_close(temperature, torch.full_like(temperature, expected), atol=1e-4, rtol=0)
 
 
 def test_without_the_temperature_ansatz_the_temperature_is_the_networks(model):
@@ -102,7 +101,10 @@ def test_each_sample_uses_its_own_parameters():
         # network's bfloat16 attention and MoE need not give one sample the same
         # values in batches of different sizes
         model.debed.linear.weight.zero_()
-    batch = _normalized_batch(model, batch_size=2)
+    raw = random_batch(FIELD_NAMES, model.config_keys, batch_size=2)
+    hotter_saturation = flashx_config()
+    hotter_saturation["physical"]["sat_temp"] += 4.0
+    batch = model.normalizer.normalize(FlashXBatch(raw.fields, [raw.configs[0], hotter_saturation], raw.config_keys))
     batched = _run(model, batch).prediction.fields["temperature"]
     for index in range(2):
         alone = FlashXBatch(
@@ -110,7 +112,6 @@ def test_each_sample_uses_its_own_parameters():
             [batch.configs[index]], batch.config_keys, is_normalized=True,
         )
         torch.testing.assert_close(batched[index], _run(model, alone).prediction.fields["temperature"][0])
-    # random_batch gives the samples different heater temperatures
     assert not torch.allclose(batched[0], batched[1])
 
 

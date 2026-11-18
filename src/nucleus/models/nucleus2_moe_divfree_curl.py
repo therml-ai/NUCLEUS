@@ -41,8 +41,8 @@ NUM_OUTPUT_CHANNELS = 2 + len(CORNER_OFFSETS) + 1
 
 @dataclass
 class Nucleus2MoEDivFreeCurlConfig(Nucleus2MoEBaseConfig):
-    # the temperature is the network's, held at saturation on the interface and at
-    # the heater temperature on the heater; otherwise the network predicts it alone.
+    # the temperature is the network's, held at saturation on the interface; otherwise
+    # the network predicts it alone.
     # It sets what the network learns, so unlike the options below it is fixed at init.
     use_temperature_ansatz: bool = False
     # the physics forward applies unless a call overrides it
@@ -196,16 +196,10 @@ class Nucleus2MoEDivFreeCurl(Nucleus2MoEBase):
         if not self.config.use_temperature_ansatz:
             return nn_temp
         grid = physics.grid
-        # sat_temp and heater_temp are normalized like nn_temp, which the ansatz adds to them
+        # sat_temp is normalized like nn_temp, which the ansatz adds to it
         return temperature_ansatz(
             nn_temp,
             nn_sdf_physical.detach(),
             self.normalizer.normalize_field("temperature", physics.sat_temp),
             band_width=2 * grid.dx,
-            heater_temperature=self.normalizer.normalize_field("temperature", physics.heater_temp),
-            x_coords=grid.x_centers,
-            heater_x_min=physics.heater_x_min,
-            heater_x_max=physics.heater_x_max,
-            heater_band_width=2 * grid.dx,
-            dy=grid.dy,
         )
