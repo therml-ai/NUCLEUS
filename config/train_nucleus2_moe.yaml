@@ -8,8 +8,11 @@ checkpoint_dir: ???
 # wandb's local files and its config. Node-local scratch such as $TMPDIR keeps these
 # frequent writes off shared storage; they go when the job ends.
 log_dir: ???
-# resume training from this checkpoint
+# resume training from this checkpoint: its model, optimizer, schedule and step
 checkpoint_path:
+# start a new run from this checkpoint's model weights, with a fresh optimizer,
+# schedule and step count, e.g. to finetune with different runtime options
+finetune_checkpoint_path:
 seed: 42
 # run a few steps on whatever device is available, without wandb, checkpoints or
 # DataLoader worker processes, to check the training loop

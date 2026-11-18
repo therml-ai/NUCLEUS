@@ -12,6 +12,7 @@ def test_paths_and_directories_must_be_given(config_name):
     for key in ("split_dir", "checkpoint_dir", "log_dir"):
         assert OmegaConf.is_missing(cfg, key)
     assert cfg.checkpoint_path is None
+    assert cfg.finetune_checkpoint_path is None
     assert cfg.smoke is False
 
 

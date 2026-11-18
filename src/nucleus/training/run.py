@@ -16,7 +16,7 @@ from boiling_data.flashx.normalizer import NormalizerWrapper
 
 from nucleus.models import get_model, get_model_class
 from nucleus.testing.reference_attention import neighborhood_attention_for
-from nucleus.training.checkpoint import CheckpointManager, TrainingState, restore_training
+from nucleus.training.checkpoint import CheckpointManager, TrainingState, load_model_weights, restore_training
 from nucleus.training.data import ForecastDataSettings, forecast_dataloader, read_split
 from nucleus.training.logger import MetricLogger
 from nucleus.training.loop import LoopSettings, TrainingModule, fit
@@ -73,9 +73,13 @@ def run_training(cfg: DictConfig, build_training_module: TrainingModuleBuilder) 
         log_directory, checkpoint_directory = make_run_directories(cfg)
         # before setup, so the output of building the model and data goes there too
         redirect_output(log_directory / OUTPUT_FILE)
+    if cfg.checkpoint_path and cfg.finetune_checkpoint_path:
+        raise ValueError("give checkpoint_path to resume a run or finetune_checkpoint_path to finetune one, not both")
     setup = prepare_training(cfg, build_training_module)
     device, model, optimization = setup.device, setup.model, setup.optimization
     state = restore_training(cfg.checkpoint_path, model, optimization, device) if cfg.checkpoint_path else None
+    if cfg.finetune_checkpoint_path:
+        load_model_weights(cfg.finetune_checkpoint_path, model, device)
 
     logger, checkpoints = MetricLogger(), None
     if not cfg.smoke:
