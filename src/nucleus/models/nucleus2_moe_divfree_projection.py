@@ -38,8 +38,8 @@ NUM_OUTPUT_CHANNELS = NUM_INPUT_CHANNELS + 1
 
 @dataclass
 class Nucleus2MoEDivFreeProjectionConfig(Nucleus2MoEBaseConfig):
-    # the temperature is the network's, held at saturation on the interface and at
-    # the heater temperature on the heater; otherwise the network predicts it alone.
+    # the temperature is the network's, held at saturation on the interface; otherwise
+    # the network predicts it alone.
     # It sets what the network learns, so unlike the options below it is fixed at init.
     use_temperature_ansatz: bool = False
     # the physics forward applies unless a call overrides it
@@ -334,9 +334,8 @@ class Nucleus2MoEDivFreeProjection(Nucleus2MoEBase):
         if not self.config.use_temperature_ansatz:
             return nn_temp
         grid = physics.grid
-        # temperature_ansatz adds `nn_temp` directly to sat_temp/heater_temp (field =
-        # sat_temp + decay * nn), so those two are normalized like nn_temp rather than
-        # unnormalizing them all.
+        # temperature_ansatz adds `nn_temp` directly to sat_temp (sat_temp + decay * nn),
+        # so sat_temp is normalized like nn_temp rather than unnormalizing them all.
         # The network's own sdf, not the reinitialized one: nn_temp was learned against
         # it, and reinitializing rescales the band where the decay multiplies nn_temp.
         return temperature_ansatz(
@@ -344,12 +343,6 @@ class Nucleus2MoEDivFreeProjection(Nucleus2MoEBase):
             nn_sdf_physical.detach(),
             self.normalizer.normalize_field("temperature", physics.sat_temp),
             band_width=2 * grid.dx,
-            heater_temperature=self.normalizer.normalize_field("temperature", physics.heater_temp),
-            x_coords=grid.x_centers,
-            heater_x_min=physics.heater_x_min,
-            heater_x_max=physics.heater_x_max,
-            heater_band_width=2 * grid.dx,
-            dy=grid.dy,
         )
 
     def _continuity_div_source(self, temp_physical, sdf_physical, physics: DivFreePhysics) -> torch.Tensor:
