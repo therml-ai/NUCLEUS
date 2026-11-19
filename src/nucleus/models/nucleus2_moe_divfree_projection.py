@@ -130,12 +130,13 @@ def continuity_source(temp: torch.Tensor, sdf: torch.Tensor, physics: DivFreePhy
 
 
 def divfree_physics(raw: FlashXBatch, velocity_boundaries: bool = False) -> DivFreePhysics:
-    """The physics parameters of a raw (unnormalized) batch holding dfun, whose grid
-    sets the cells, with the samples' face velocity conditions when
+    """The float64 physics parameters of a raw (unnormalized) batch holding dfun, whose
+    grid sets the cells, with the samples' face velocity conditions when
     velocity_boundaries is set."""
-    parameter = lambda group, name: raw.parameter(group, name)[:, None, None, None]
+    parameter = lambda group, name: config_parameter(raw, group, name)[:, None, None, None]
     bulk_temp = parameter("physical", "bulk_temp")
     temperature_scale = parameter("physical", "wall_temp_scale") - bulk_temp
+    height, width = raw.fields["dfun"].shape[-2:]
     return DivFreePhysics(
         sat_temp=(parameter("physical", "sat_temp") - bulk_temp) / temperature_scale,
         heater_temp=parameter("heaters", "wall_temp_fraction"),
@@ -148,16 +149,38 @@ def divfree_physics(raw: FlashXBatch, velocity_boundaries: bool = False) -> DivF
         thermal_conductivity=parameter("non_dimensional", "thcogas"),
         rhogas=parameter("non_dimensional", "rhogas"),
         grid=cell_centered_grid(
-            raw.parameter("discretization", "x_min"),
-            # on the CPU, as reading a spacing back from a GPU waits for the GPU
-            shared_spacing(raw.dx("dfun", device=torch.device("cpu")), "dx"),
-            shared_spacing(raw.dy("dfun", device=torch.device("cpu")), "dy"),
-            raw.fields["dfun"].shape[-1],
+            config_parameter(raw, "discretization", "x_min"),
+            shared_spacing(config_spacing(raw, "x", width), "dx"),
+            shared_spacing(config_spacing(raw, "y", height), "dy"),
+            width,
         ),
         velocity_boundaries=(
             tuple(sample_velocity_boundaries(config) for config in raw.configs) if velocity_boundaries else ()
         ),
     )
+
+
+def config_parameter(raw: FlashXBatch, group: str, name: str) -> torch.Tensor:
+    """``(batch,)`` float64 values of one parameter from the samples' configs. The mass
+    transfer reproduces Flash-X to round-off only with the configs' own values:
+    FlashXBatch.parameter rounds them to float32, ~4e-8 relative."""
+    values = []
+    for config in raw.configs:
+        if group == "heaters":
+            # as FlashXBatch.parameter does, a heater parameter needs exactly one heater
+            if len(config["heaters"]) != 1:
+                raise ValueError(f"heater parameters need a config with one heater, not {len(config['heaters'])}")
+            values.append(config["heaters"][0][name])
+        else:
+            values.append(config[group][name])
+    return torch.tensor(values, dtype=torch.float64, device=raw.device)
+
+
+def config_spacing(raw: FlashXBatch, axis: str, num_cells: int) -> torch.Tensor:
+    """``(batch,)`` float64 cell spacing along ``axis`` of ``num_cells`` cells, on the CPU,
+    as reading a spacing back from a GPU waits for the GPU."""
+    extents = [config["discretization"][f"{axis}_max"] - config["discretization"][f"{axis}_min"] for config in raw.configs]
+    return torch.tensor(extents, dtype=torch.float64) / num_cells
 
 
 def shared_spacing(spacing_per_sample: torch.Tensor, name: str) -> float:
