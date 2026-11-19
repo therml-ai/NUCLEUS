@@ -4,6 +4,7 @@ from boiling_data.flashx.batch import FlashXBatch
 from boiling_data.flashx.normalizer import NormalizerWrapper
 
 from nucleus.models import get_model, load_model
+from nucleus.models import nucleus2_moe_divfree_projection as projection_module
 from nucleus.models.flashx_io import set_runtime_options
 from nucleus.models.nucleus2_moe_divfree_projection import Nucleus2MoEDivFreeProjection, divfree_physics, heater_mask
 from nucleus.physics.poisson import divergence_centers_from_faces
@@ -155,6 +156,22 @@ def test_mass_transfer_replaces_the_learned_source(model):
     for tensor in (*physics.prediction.fields.values(), physics.div_source):
         assert torch.isfinite(tensor).all()
     assert not torch.allclose(physics.div_source, learned.div_source)
+
+
+@pytest.mark.parametrize("detach", [False, True])
+def test_detach_continuity_temperature_cuts_the_sources_gradient_to_the_temperature(monkeypatch, detach):
+    model = _model(detach_continuity_temperature=detach)
+    received = []
+    original = projection_module.continuity_source
+
+    def recording_continuity_source(temp, sdf, physics):
+        received.append(temp)
+        return original(temp, sdf, physics)
+
+    monkeypatch.setattr(projection_module, "continuity_source", recording_continuity_source)
+    with reference_natten():
+        model(_normalized_batch(model), use_mass_transfer=True)
+    assert received and received[0].requires_grad is not detach
 
 
 def test_mass_transfer_needs_velocities_normalized_as_one_vector():

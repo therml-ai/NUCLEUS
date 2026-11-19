@@ -24,6 +24,9 @@ params:
   use_div_gate: false
   # take the divergence source from the continuity equation, not the network
   use_mass_transfer: false
+  # with use_mass_transfer, stop the velocity loss's gradients from reaching the
+  # temperature through the continuity source, so only the temperature loss trains it
+  detach_continuity_temperature: false
   # set the network's normal face velocity on each boundary from its boundary type:
   # zero on walls, divergence-free boundary cells on an outflow
   use_velocity_boundaries: false

@@ -42,6 +42,10 @@ class Nucleus2MoEDivFreeProjectionConfig(Nucleus2MoEBaseConfig):
     # the network predicts it alone.
     # It sets what the network learns, so unlike the options below it is fixed at init.
     use_temperature_ansatz: bool = False
+    # with use_mass_transfer, the continuity source sees a detached temperature, so the
+    # velocity loss cannot bend the temperature to change the source. It only changes
+    # training, so like the ansatz it is fixed at init.
+    detach_continuity_temperature: bool = False
     # the physics forward applies unless a call overrides it
     use_sdf_reinit: bool = False
     # the prediction's face velocity is the network's projected so its divergence
@@ -277,6 +281,8 @@ class Nucleus2MoEDivFreeProjection(Nucleus2MoEBase):
         # otherwise, use the neural networks output `div_source`
         if use_mass_transfer:
             temp_physical = self.normalizer.unnormalize_field("temperature", temp)
+            if self.config.detach_continuity_temperature:
+                temp_physical = temp_physical.detach()
             div_source = self._continuity_div_source(
                 # the divergence source supervises the velocity, not the interface: its
                 # gradients through the level set's normals and densities are stiff
