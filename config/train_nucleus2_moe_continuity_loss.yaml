@@ -1,10 +1,22 @@
 # a directory made by boiling-data's scripts/split_dataset.py: train/, val/ and test/
 # directories and the split.json listing their cases. Training reads train and val.
 split_dir: ???
-# directory to write the run's config, checkpoints and wandb files
+# directory to write the run's checkpoints and a copy of its config, which have to
+# outlive the job
+checkpoint_dir: ???
+# directory to write the run's logs: its stdout and stderr (output.log), Hydra's files,
+# wandb's local files and its config. Node-local scratch such as $TMPDIR keeps these
+# frequent writes off shared storage; they go when the job ends.
 log_dir: ???
-# resume training from this checkpoint
+# resume training from this checkpoint: its model, optimizer, schedule and step
 checkpoint_path:
+# start a new run from this checkpoint's model weights, with a fresh optimizer,
+# schedule and step count, e.g. to finetune with different runtime options
+finetune_checkpoint_path:
+# name of the run directory under log_dir and checkpoint_dir, and the wandb run id;
+# by default the model name, date and SLURM job id. A resubmitted job passes its
+# first job's name to keep writing to the same run.
+run_name:
 seed: 42
 # run a few steps on whatever device is available, without wandb, checkpoints or
 # DataLoader worker processes, to check the training loop
@@ -45,6 +57,8 @@ training:
   # with probability push_forward_probability, train on up to unroll_steps - 1
   # windows predicted by the model itself
   push_forward_probability: 0.0
+  interface_loss_weight: 1.0
+  interface_loss_band_cells: 3.0
 
 defaults:
   - _self_
@@ -52,3 +66,8 @@ defaults:
   - model_cfg: nucleus2/nucleus2_continuity_loss
   - optim_cfg: adamw
   - scheduler_cfg: cosine_warmup
+
+hydra:
+  run:
+    # Hydra writes its files here rather than to outputs/ in the working directory
+    dir: ${log_dir}/hydra/${now:%Y-%m-%d_%H-%M-%S}

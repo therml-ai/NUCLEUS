@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH -A shrujans
+#SBATCH -A amowli_lab_gpu
 #SBATCH -p free-gpu
 #SBATCH --job-name=train-nucleus-data-loss
 #SBATCH -o slurm-%x-%j.out
@@ -20,8 +20,6 @@ export PYTHONPYCACHE_DIR=$TMPDIR/pycache/
 uv sync --no-cache --active --extra cu130
 uv pip install -e .
 
-# Set your wandb API key here before submitting
-export WANDB_API_KEY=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
 
 # a directory made by boiling-data's scripts/split_dataset.py, holding the
 # statistics.json that its scripts/bubbleml_statistics.py wrote for the train cases
@@ -43,4 +41,5 @@ python scripts/train/train_nucleus2_moe_continuity_loss.py \
     loop.accumulate_grad_batches=1 \
     loop.max_steps=20000 \
     training.continuity_loss_weight=0.0 \
-    log_dir=/pub/shrujans/nucleus_logs
+    checkpoint_dir=/pub/afeeney/nucleus_logs \
+    log_dir=/pub/afeeney/nucleus_logs
