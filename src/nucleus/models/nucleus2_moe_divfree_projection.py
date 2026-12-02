@@ -100,6 +100,8 @@ class DivFreePhysics:
     grid: CellCenteredGrid
     # each sample's (left, right, bottom, top) face velocity conditions, when asked for
     velocity_boundaries: Tuple[Tuple[FaceVelocityBoundary, ...], ...] = ()
+    # (batch, 1, 1, 1) bool: the samples whose top boundary holds the bulk temperature
+    fixed_top_temp: Optional[torch.Tensor] = None
 
 
 def heater_mask(physics: DivFreePhysics) -> torch.Tensor:
@@ -126,7 +128,20 @@ def continuity_source(temp: torch.Tensor, sdf: torch.Tensor, physics: DivFreePhy
         wall_temp=as_float64(physics.heater_temp),
         contact_angle=as_float64(physics.contact_angle),
         heater_mask=heater_mask(physics),
+        # the bulk temperature, 0 in these units
+        top_temp=None if physics.fixed_top_temp is None else 0.0,
+        top_fixed=physics.fixed_top_temp,
     )
+
+
+def fixed_top_temperature(raw: FlashXBatch) -> torch.Tensor:
+    """``(batch, 1, 1, 1)`` bool: the samples whose top is an ``outflow_ins`` boundary,
+    which Flash-X's PoolBoiling ``Grid_bcApplyToRegionSpecialized`` holds at the bulk
+    temperature; Flash-X sets these conditions per simulation, and the physics here
+    follows PoolBoiling's layout, with the heater on the bottom wall."""
+    top_types = [config.get("boundary", {}).get("top", {}).get("type") for config in raw.configs]
+    fixed = torch.tensor([top_type == "outflow_ins" for top_type in top_types], device=raw.device)
+    return fixed[:, None, None, None]
 
 
 def divfree_physics(raw: FlashXBatch, velocity_boundaries: bool = False) -> DivFreePhysics:
@@ -157,6 +172,7 @@ def divfree_physics(raw: FlashXBatch, velocity_boundaries: bool = False) -> DivF
         velocity_boundaries=(
             tuple(sample_velocity_boundaries(config) for config in raw.configs) if velocity_boundaries else ()
         ),
+        fixed_top_temp=fixed_top_temperature(raw),
     )
 
 

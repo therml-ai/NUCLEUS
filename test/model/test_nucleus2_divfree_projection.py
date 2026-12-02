@@ -283,6 +283,16 @@ def test_the_continuity_source_sends_no_gradient_to_the_sdf(model):
     assert torch.count_nonzero(grad[rows_per_channel:2 * rows_per_channel]) > 0
 
 
+def test_an_outflow_top_holds_the_bulk_temperature():
+    walled_top = flashx_config()
+    walled_top["boundary"]["top"]["type"] = "noslip_ins"
+    batch = FlashXBatch(
+        {"dfun": torch.zeros(2, 1, 32, 32)}, [flashx_config(), walled_top], Nucleus2MoEDivFreeProjection.config_keys
+    )
+    physics = divfree_physics(batch)
+    assert physics.fixed_top_temp.flatten().tolist() == [True, False]
+
+
 def test_the_heater_mask_marks_the_cells_over_the_heater(model):
     # flashx_config's heater spans x in [-0.5, 0.5] on 32 cells over [-1, 1]
     physics = divfree_physics(random_batch(FIELD_NAMES, model.config_keys, batch_size=1, height=32, width=32))
