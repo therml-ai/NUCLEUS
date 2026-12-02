@@ -25,7 +25,13 @@ from nucleus.training.loop import LoopSettings, fit
 from nucleus.training.run import TrainingModuleBuilder, TrainingSetup, prepare_training, run_training
 
 CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
-MODELS = ("nucleus2_moe", "nucleus2_moe_divfree_projection", "nucleus2_moe_divfree_curl", "nucleus2_moe_staggered")
+MODELS = (
+    "nucleus2_moe",
+    "nucleus2_moe_divfree_projection",
+    "nucleus2_moe_divfree_curl",
+    "nucleus2_moe_staggered",
+    "nucleus2_moe_continuity_loss",
+)
 # small enough to run on a CPU; a head of 32 channels is the smallest neighborhood
 # attention takes, and the patch size is left to the config, as it must divide the grid
 SMALL_MODEL = [
