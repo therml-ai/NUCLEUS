@@ -53,3 +53,16 @@ def test_run_directories_share_a_name_and_each_hold_the_config(tmp_path, monkeyp
     assert log_directory.name.startswith("nucleus2_moe_") and log_directory.name.endswith("_1234")
     assert (log_directory / "config.yaml").is_file()
     assert (checkpoint_directory / "config.yaml").is_file()
+
+
+def test_a_given_run_name_replaces_the_dated_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("SLURM_JOB_ID", "5678")
+    overrides = [
+        f"log_dir={tmp_path / 'logs'}", f"checkpoint_dir={tmp_path / 'checkpoints'}", "split_dir=x",
+        "run_name=nucleus2_moe_2026-11-30_1234",
+    ]
+    with initialize(version_base=None, config_path="../../config"):
+        cfg = compose(config_name="train_nucleus2_moe", overrides=overrides)
+    log_directory, checkpoint_directory = make_run_directories(cfg)
+    assert log_directory == tmp_path / "logs" / "nucleus2_moe_2026-11-30_1234"
+    assert checkpoint_directory == tmp_path / "checkpoints" / "nucleus2_moe_2026-11-30_1234"

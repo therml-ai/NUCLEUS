@@ -16,7 +16,12 @@ class MetricLogger:
     def wandb(cls, project: str, entity: str, name: str, directory: str, config: dict) -> "MetricLogger":
         import wandb
 
-        return cls(wandb.init(project=project, entity=entity, name=name, dir=directory, config=config))
+        # the run name doubles as the id, so a job resubmitted with the same run name
+        # continues the wandb run instead of starting another
+        run = wandb.init(
+            project=project, entity=entity, name=name, id=name, resume="allow", dir=directory, config=config
+        )
+        return cls(run)
 
     def log(self, metrics: Mapping[str, Metric], step: int) -> None:
         values = {name: _to_float(value) for name, value in metrics.items()}

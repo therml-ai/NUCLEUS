@@ -1,4 +1,5 @@
 import math
+from pathlib import Path
 
 import pytest
 import torch
@@ -10,6 +11,7 @@ from nucleus.training.checkpoint import (
     BEST_CHECKPOINT,
     LAST_CHECKPOINT,
     CheckpointManager,
+    TrainingState,
     load_model_weights,
     restore_training,
 )
@@ -76,6 +78,23 @@ def test_checkpoints_resume_the_step_and_rebuild_the_model(moe_training, tmp_pat
 
     loaded = load_model(tmp_path / LAST_CHECKPOINT)
     assert loaded.normalizer.statistics == moe_training.model.normalizer.statistics
+
+
+def test_a_save_killed_partway_keeps_the_previous_checkpoint(moe_training, tmp_path, monkeypatch):
+    optimization = build_optimization(moe_training.model, OPTIM, SCHEDULER, max_steps=3)
+    checkpoints = CheckpointManager(tmp_path, moe_training.model, optimization, config={})
+    checkpoints.save_last(TrainingState(step=1))
+    assert [path.name for path in tmp_path.iterdir()] == [LAST_CHECKPOINT]
+
+    def killed_while_writing(obj, path):
+        Path(path).write_bytes(b"truncated")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(torch, "save", killed_while_writing)
+    with pytest.raises(KeyboardInterrupt):
+        checkpoints.save_last(TrainingState(step=2))
+    monkeypatch.undo()
+    assert restore_training(tmp_path / LAST_CHECKPOINT, moe_training.model, optimization).step == 1
 
 
 def test_finetuning_loads_the_weights_but_starts_the_optimizer_and_step_afresh(moe_training, tmp_path):
