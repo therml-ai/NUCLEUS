@@ -41,7 +41,8 @@ class PreemptionHandler:
 
 
 def save_training_checkpoint(
-    path: Path, model, optimizer, scheduler, global_step: int, epoch: int
+    path: Path, model, optimizer, scheduler, global_step: int, epoch: int,
+    *, batch_size: int | None = None,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     state = {
@@ -50,6 +51,7 @@ def save_training_checkpoint(
         "scheduler": scheduler.state_dict(),
         "global_step": global_step,
         "epoch": epoch,
+        "batch_size": batch_size,
         "python_rng": random.getstate(),
         "numpy_rng": np.random.get_state(),
         "torch_rng": torch.get_rng_state(),
@@ -60,9 +62,11 @@ def save_training_checkpoint(
     temporary_path.replace(path)
 
 
-def restore_training_checkpoint(path: Path, model, optimizer, scheduler) -> tuple[int, int]:
+def restore_training_checkpoint(
+    path: Path, model, optimizer, scheduler
+) -> tuple[int, int, int | None]:
     if not path.is_file():
-        return 0, 0
+        return 0, 0, None
     state = torch.load(path, map_location="cpu", weights_only=False)
     model.load_state_dict(state["model"])
     optimizer.load_state_dict(state["optimizer"])
@@ -73,4 +77,4 @@ def restore_training_checkpoint(path: Path, model, optimizer, scheduler) -> tupl
     if state["cuda_rng"] is not None and torch.cuda.is_available():
         torch.cuda.set_rng_state_all(state["cuda_rng"])
     print(f"Resumed diffusion at step {state['global_step']} from {path}", flush=True)
-    return state["global_step"], state["epoch"]
+    return state["global_step"], state["epoch"], state.get("batch_size")

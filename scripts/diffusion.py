@@ -2,6 +2,9 @@ import math
 import gc
 import os
 import random
+import re
+import subprocess
+import traceback
 from datetime import date
 
 import h5py
@@ -11,7 +14,7 @@ import wandb
 from diffusers.schedulers.scheduling_flow_match_euler_discrete import FlowMatchEulerDiscreteScheduler
 import hydra
 from omegaconf import DictConfig, OmegaConf
-from torch.utils.data import DataLoader
+from torch.utils.data import BatchSampler, DataLoader, RandomSampler
 
 from nucleus.data.batching import collate, get_sim_params
 from nucleus.data.forecast_dataset import ForecastDataset
@@ -191,6 +194,28 @@ def main(cfg: DictConfig) -> None:
     run(cfg)
 
 
+def attach_slurm_logs(run: wandb.sdk.wandb_run.Run) -> None:
+    job_id = os.getenv("SLURM_JOB_ID")
+    if not job_id:
+        return
+    try:
+        job = subprocess.run(
+            ["scontrol", "-o", "show", "job", job_id],
+            capture_output=True, text=True, check=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"Could not look up Slurm log paths: {error}", flush=True)
+        return
+
+    values = re.findall(r"(?:^|\s)Std(?:Out|Err)=(.*?)(?=\s+\w+=|$)", job.stdout)
+    for path in dict.fromkeys(Path(value.strip()) for value in values):
+        try:
+            if path.is_file():
+                run.save(path, base_path=path.parent, policy="live")
+        except (OSError, wandb.Error) as error:
+            print(f"Could not attach Slurm log {path}: {error}", flush=True)
+
+
 def run(cfg: DictConfig, *, training_only: bool = False) -> None:
     if training_only and cfg.get("diffusion_checkpoint_path"):
         raise ValueError("Use diffusion_resume_path to resume training.")
@@ -215,7 +240,48 @@ def run(cfg: DictConfig, *, training_only: bool = False) -> None:
             config=run_config,
             job_type="inference" if cfg.get("diffusion_checkpoint_path") else "training",
         ) as run:
-            run_diffusion(cfg, run, preemption, training_only=training_only)
+            attach_slurm_logs(run)
+            try:
+                run_diffusion(cfg, run, preemption, training_only=training_only)
+            except Exception:
+                if os.getenv("SLURM_JOB_ID"):
+                    # Keep the failure in the uploaded stderr before W&B finishes.
+                    traceback.print_exc()
+                raise
+
+
+def diffusion_backward(batch, model, unet, scheduler, normalizer, layout, device, flatten) -> float:
+    batch = batch.to(device)
+
+    tgt_flat = flatten(batch.target)
+
+    with torch.no_grad():
+        pred_normalized = predict_surrogate(model, batch, normalizer, layout)
+    inp_flat = flatten(batch.input)
+    pred_flat = flatten(pred_normalized)
+
+    timesteps = torch.randint(
+        0, scheduler.config.num_train_timesteps,
+        (inp_flat.shape[0],), device=device,
+    )
+    noise = DIFFUSION_NOISE_STD * torch.randn_like(tgt_flat)
+    sigma_1d = scheduler.sigmas.to(device)[timesteps]
+    # unet_timesteps uses the scheduler's actual convention (sigma * num_train_timesteps),
+    # the same thing `scheduler.timesteps` holds and what the inference loop feeds in --
+    # NOT the raw sampling index `timesteps`, which runs in the opposite direction
+    # (idx=0 -> sigma=1.0, but the proper conditioning value for sigma=1.0 is
+    # num_train_timesteps, not 0).
+    unet_timesteps = sigma_1d * scheduler.config.num_train_timesteps
+    sigmas = sigma_1d
+    while sigmas.dim() < tgt_flat.dim():
+        sigmas = sigmas.unsqueeze(-1)
+    noisy_tgt = (1.0 - sigmas) * tgt_flat + sigmas * noise
+
+    model_input = torch.cat([inp_flat, pred_flat, noisy_tgt], dim=1)
+    pred_noise = unet(model_input, unet_timesteps).sample
+    loss = torch.nn.functional.mse_loss(pred_noise, noise - tgt_flat)
+    loss.backward()
+    return loss.item()
 
 
 def train_diffusion_unet(
@@ -239,10 +305,11 @@ def train_diffusion_unet(
         global_params=model.expected_global_params,
     )
 
+    # With drop_last=False and no worker prefetch, each new batch reads the current size.
+    batch_sampler = BatchSampler(RandomSampler(train_dataset), cfg.batch_size, drop_last=False)
     train_dataloader = DataLoader(
         train_dataset,
-        batch_size=cfg.batch_size,
-        shuffle=True,
+        batch_sampler=batch_sampler,
         num_workers=0,
         pin_memory=True,
         collate_fn=collate,
@@ -266,9 +333,12 @@ def train_diffusion_unet(
 
     #training
     unet.train()
-    global_step, start_epoch = restore_training_checkpoint(
+    global_step, start_epoch, saved_batch_size = restore_training_checkpoint(
         resume_path, unet, optimizer, lr_scheduler
     )
+    if saved_batch_size is not None:
+        batch_sampler.batch_size = min(batch_sampler.batch_size, saved_batch_size)
+    print(f"Diffusion training batch_size={batch_sampler.batch_size}", flush=True)
     checkpoint_interval = int(cfg.get("diffusion_checkpoint_every", 100))
     if checkpoint_interval < 1:
         raise ValueError("diffusion_checkpoint_every must be positive")
@@ -279,46 +349,42 @@ def train_diffusion_unet(
         for batch in train_dataloader:
             if preemption.requested:
                 save_training_checkpoint(
-                    resume_path, unet, optimizer, lr_scheduler, global_step, epoch
+                    resume_path, unet, optimizer, lr_scheduler, global_step, epoch,
+                    batch_size=batch_sampler.batch_size,
                 )
                 raise SystemExit(75)
-            batch = batch.to(device)
+            optimizer.zero_grad(set_to_none=True)
+            failed_batch_size = batch.input.shape[0]
+            try:
+                loss = diffusion_backward(
+                    batch, model, unet, scheduler, normalizer, layout, device, _flatten
+                )
+            except torch.cuda.OutOfMemoryError:
+                if device.type != "cuda" or failed_batch_size <= 1:
+                    raise
+            else:
+                failed_batch_size = 0
 
-            tgt_flat = _flatten(batch.target)
+            if failed_batch_size:
+                # Clear gradients after the failed backward's frame has unwound.
+                optimizer.zero_grad(set_to_none=True)
+                torch.cuda.empty_cache()
+                batch_sampler.batch_size = max(1, failed_batch_size // 2)
+                print(
+                    f"CUDA OOM before step {global_step + 1}; discarded batch of "
+                    f"{failed_batch_size}, continuing with batch_size={batch_sampler.batch_size}",
+                    flush=True,
+                )
+                continue
 
-            with torch.no_grad():
-                pred_normalized = predict_surrogate(model, batch, normalizer, layout)
-            inp_flat = _flatten(batch.input)
-            pred_flat = _flatten(pred_normalized)
-
-            timesteps = torch.randint(
-                0, scheduler.config.num_train_timesteps,
-                (inp_flat.shape[0],), device=device,
-            )
-            noise = DIFFUSION_NOISE_STD * torch.randn_like(tgt_flat)
-            sigma_1d = scheduler.sigmas.to(device)[timesteps]
-            # unet_timesteps uses the scheduler's actual convention (sigma * num_train_timesteps),
-            # the same thing `scheduler.timesteps` holds and what the inference loop feeds in --
-            # NOT the raw sampling index `timesteps`, which runs in the opposite direction
-            # (idx=0 -> sigma=1.0, but the proper conditioning value for sigma=1.0 is
-            # num_train_timesteps, not 0).
-            unet_timesteps = sigma_1d * scheduler.config.num_train_timesteps
-            sigmas = sigma_1d
-            while sigmas.dim() < tgt_flat.dim():
-                sigmas = sigmas.unsqueeze(-1)
-            noisy_tgt = (1.0 - sigmas) * tgt_flat + sigmas * noise
-
-            model_input = torch.cat([inp_flat, pred_flat, noisy_tgt], dim=1)
-            pred_noise = unet(model_input, unet_timesteps).sample
-            loss = torch.nn.functional.mse_loss(pred_noise, noise - tgt_flat)
-            optimizer.zero_grad()
-            loss.backward()
+            # A failed optimizer update can partially modify parameters or state.
             optimizer.step()
             lr_scheduler.step()
             global_step += 1
             if preemption.requested or global_step % checkpoint_interval == 0:
                 save_training_checkpoint(
-                    resume_path, unet, optimizer, lr_scheduler, global_step, epoch
+                    resume_path, unet, optimizer, lr_scheduler, global_step, epoch,
+                    batch_size=batch_sampler.batch_size,
                 )
             if preemption.requested:
                 print(f"Preemption checkpoint saved to {resume_path}", flush=True)
@@ -326,7 +392,8 @@ def train_diffusion_unet(
 
             run.log(
                 {
-                    "train/loss": loss.item(),
+                    "train/loss": loss,
+                    "train/batch_size": batch.input.shape[0],
                     "train/learning_rate": optimizer.param_groups[0]["lr"],
                     "train/epoch": epoch,
                 },
@@ -334,7 +401,7 @@ def train_diffusion_unet(
             )
 
             if global_step % 100 == 0:
-                print(f'Step {global_step}: loss = {loss.item():.6f}, lr = {lr_scheduler.get_last_lr()[0]:.2e}')
+                print(f'Step {global_step}: loss = {loss:.6f}, lr = {lr_scheduler.get_last_lr()[0]:.2e}')
 
             if global_step >= cfg.max_steps:
                 break
@@ -342,7 +409,8 @@ def train_diffusion_unet(
             break
 
     save_training_checkpoint(
-        resume_path, unet, optimizer, lr_scheduler, global_step, epoch
+        resume_path, unet, optimizer, lr_scheduler, global_step, epoch,
+        batch_size=batch_sampler.batch_size,
     )
     if preemption.requested:
         raise SystemExit(75)
