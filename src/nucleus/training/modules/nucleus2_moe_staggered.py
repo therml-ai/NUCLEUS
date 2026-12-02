@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 
+import torch
 from torch import nn
 from boiling_data.flashx.batch import FlashXBatch
 from boiling_data.tasks.forecast.flashx_augmentation import (
@@ -119,7 +120,8 @@ class Nucleus2MoEStaggeredTraining(nn.Module):
                 "temperature": prediction.fields["temperature"],
             })
         )
-        S = continuity_source(raw_pred.fields["temperature"], raw_pred.fields["dfun"], physics)
+        # continuity_source works in float64; the loss stays float32 like the data loss
+        S = continuity_source(raw_pred.fields["temperature"], raw_pred.fields["dfun"], physics).to(torch.float32)
 
         # Normalize S to match div(u_pred): velocities have zero offset so div(v_norm) = div(v_phys) / vel_scale
         _, vel_scale = self.model.normalizer.field_offset_and_scale("velfacex")
