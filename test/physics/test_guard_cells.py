@@ -1,5 +1,6 @@
 import math
 
+import pytest
 import torch
 
 from nucleus.physics.guard_cells import (
@@ -11,14 +12,24 @@ from nucleus.physics.guard_cells import (
 )
 
 
-def test_add_halo_replicates_edges_and_crop_inverts_it():
+def test_add_halo_mirrors_the_interior_and_crop_inverts_it():
     field = torch.arange(12, dtype=torch.float64).reshape(3, 4).expand(2, 3, 4)
     padded = add_halo(field, 2)
     assert padded.shape == (2, 7, 8)
-    assert torch.equal(padded[:, 0, 2:-2], field[:, 0])
-    assert padded[1, 0, 0] == field[1, 0, 0] and padded[1, -1, -1] == field[1, -1, -1]
+    # as Flash-X's regionData(i) = regionData(2*guard+1-i): the i-th guard cell out
+    # holds the i-th interior cell in
+    assert torch.equal(padded[:, 1, 2:-2], field[:, 0])
+    assert torch.equal(padded[:, 0, 2:-2], field[:, 1])
+    assert torch.equal(padded[:, -1, 2:-2], field[:, -2])
+    assert torch.equal(padded[:, 2:-2, 0], field[:, :, 1])
+    assert padded[1, 0, 0] == field[1, 1, 1] and padded[1, -1, -1] == field[1, -2, -2]
     assert torch.equal(crop_halo(padded, 2), field)
     assert add_halo(field, 0) is field
+
+
+def test_add_halo_rejects_a_halo_wider_than_the_frame():
+    with pytest.raises(ValueError, match="wider"):
+        add_halo(torch.zeros(3, 4), 4)
 
 
 def test_temperature_halo_reflects_about_the_wall():
@@ -58,15 +69,35 @@ def test_level_set_halo_broadcasts_batched_contact_angle():
     assert torch.allclose(padded[1, 0, 0], torch.full((7,), 0.0, dtype=torch.float64))
 
 
-def test_refill_guard_cells_overwrites_halo_with_interior_values():
+def test_refill_guard_cells_overwrites_halo_by_mirroring_the_interior():
     field = torch.arange(36, dtype=torch.float64).reshape(6, 6)
     out = refill_guard_cells(field, 2)
 
     assert torch.equal(out[2:-2, 2:-2], field[2:-2, 2:-2])
-    for row in (0, 1):
-        assert torch.equal(out[row, 2:-2], field[2, 2:-2])
-    assert out[0, 0] == field[2, 2] and out[-1, -1] == field[-3, -3]
+    assert torch.equal(out[1, 2:-2], field[2, 2:-2])
+    assert torch.equal(out[0, 2:-2], field[3, 2:-2])
+    assert out[0, 0] == field[3, 3] and out[-1, -1] == field[-4, -4]
     assert refill_guard_cells(field, 0) is field
+
+
+def test_a_fixed_top_temperature_reflects_the_top_rows_about_it():
+    height, width, halo = 5, 3, 2
+    temp = torch.arange(height, dtype=torch.float64).reshape(-1, 1).expand(height, width)
+
+    padded = add_temperature_halo(temp, halo, top_temp=0.0)
+    # as PoolBoiling's 2*Tbulk - regionData(i) on its outflow
+    assert torch.allclose(padded[-halo, halo:-halo], -temp[-1])
+    assert torch.allclose(padded[-1, halo:-halo], -temp[-2])
+    assert torch.equal(padded[:-halo], add_halo(temp, halo)[:-halo])
+
+
+def test_top_fixed_picks_the_samples_with_a_fixed_top_temperature():
+    temp = torch.arange(5, dtype=torch.float64).reshape(1, 5, 1).expand(2, 5, 3) + 1.0
+    top_fixed = torch.tensor([True, False])[:, None, None]
+
+    padded = add_temperature_halo(temp, 2, top_temp=0.0, top_fixed=top_fixed)
+    assert torch.equal(padded[0], add_temperature_halo(temp[0], 2, top_temp=0.0))
+    assert torch.equal(padded[1], add_halo(temp[1], 2))
 
 
 def test_heater_rows_cover_only_the_heater_columns():

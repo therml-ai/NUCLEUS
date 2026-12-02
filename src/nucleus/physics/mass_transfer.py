@@ -80,6 +80,7 @@ def continuity_from_mass_flux(
 def _flashx_mass_transfer_pipeline(
     temp, sdf, sat_temp, dx, dy, stefan, reynolds, prandtl, thermal_conductivity, rhogas,
     wall_temp, contact_angle, n_extrap_iters, prop_smear, tol_normal, tol_temp, heater_mask=None,
+    top_temp=None, top_fixed=None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Flash-X's path from level set and temperature to ``Multiphase_divergence``,
     on a haloed frame cropped back. Returns ``(mass_flux, divergence)``, each
@@ -87,7 +88,7 @@ def _flashx_mass_transfer_pipeline(
     # the extrapolation reaches one cell per iteration and every stencil one more
     halo = n_extrap_iters + 1
     phi = add_level_set_halo(sdf, halo, dy, contact_angle, heater_mask)
-    temp = add_temperature_halo(temp, halo, wall_temp, heater_mask)
+    temp = add_temperature_halo(temp, halo, wall_temp, heater_mask, top_temp, top_fixed)
     rhoc, normal_x, normal_y = _smoothed_density_and_normals(phi, dx, dy, rhogas, prop_smear, tol_normal)
 
     liquid_flux, vapor_flux = temp_gfm(phi, normal_x, normal_y, temp, sat_temp, dx, dy, tol_temp)
@@ -121,6 +122,8 @@ def mass_transfer(
     tol_normal: float = 1e-13,
     tol_temp: float = 1e-2,
     heater_mask=None,
+    top_temp=None,
+    top_fixed=None,
 ) -> torch.Tensor:
     """Interfacial mass flux from the Stefan condition, following Flash-X's
     ``MultiphaseEvap`` step for step. ``temp`` and ``sdf`` (``< 0`` liquid) are
@@ -130,12 +133,15 @@ def mass_transfer(
     ``wall_temp`` and ``contact_angle`` (degrees) enter through the heater guard
     cells; ``None`` gives a zero-gradient wall and a square contact angle. They apply
     over the columns ``heater_mask`` ``(..., 1, W)`` marks, or the whole wall without
-    one; the rest of the wall is zero-gradient. The
+    one; the rest of the wall is zero-gradient. ``top_temp`` fixes the temperature on
+    the top boundary, for the samples ``top_fixed`` marks (see ``add_temperature_halo``),
+    as Flash-X's PoolBoiling holds its outflow at the bulk temperature. The
     material numbers are relative to the liquid; ``n_extrap_iters`` and
     ``prop_smear`` are Flash-X's ``mph_extpIt`` and ``mph_iPropSmear``."""
     mass_flux, _ = _flashx_mass_transfer_pipeline(
         temp, sdf, sat_temp, dx, dy, stefan, reynolds, prandtl, thermal_conductivity, rhogas,
         wall_temp, contact_angle, n_extrap_iters, prop_smear, tol_normal, tol_temp, heater_mask,
+        top_temp, top_fixed,
     )
     return mass_flux
 
@@ -158,6 +164,8 @@ def continuity(
     tol_normal: float = 1e-13,
     tol_temp: float = 1e-2,
     heater_mask=None,
+    top_temp=None,
+    top_fixed=None,
 ) -> torch.Tensor:
     """``div(u)`` from phase change, ``-mdot * n . grad(1/rho)``, shape ``(..., H, W)``.
     Same arguments as ``mass_transfer``. Negated relative to Flash-X's pressure RHS
@@ -165,5 +173,6 @@ def continuity(
     _, divergence = _flashx_mass_transfer_pipeline(
         temp, sdf, sat_temp, dx, dy, stefan, reynolds, prandtl, thermal_conductivity, rhogas,
         wall_temp, contact_angle, n_extrap_iters, prop_smear, tol_normal, tol_temp, heater_mask,
+        top_temp, top_fixed,
     )
     return -divergence
