@@ -1,4 +1,5 @@
 checkpoint_path: # path to resume training
+diffusion_checkpoint_path: null
 commit_sha: # Can be used to log git commit sha for training run
 profile: # bool, set True to do a short run pytorch profiler
 

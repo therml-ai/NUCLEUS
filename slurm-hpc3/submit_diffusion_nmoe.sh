@@ -8,7 +8,7 @@
 #SBATCH --requeue
 #SBATCH --signal=B:USR1@90
 #SBATCH --exclude=hpc3-gpu-n54-00
-#SBATCH --cpus-per-task=16
+#SBATCH --cpus-per-task=20
 #SBATCH --mem=96GB
 #SBATCH --gres=gpu:RTX6000:1
 #SBATCH --time=24:00:00
@@ -21,11 +21,20 @@ export HYDRA_FULL_ERROR=1
 echo "Starting job ${SLURM_JOB_ID:-unknown} on $(hostname)"
 
 preflight=false
+inference=false
+training_entrypoint=scripts/diffusion.py
 if [[ "${1:-}" == --preflight ]]; then
     preflight=true
     shift
     export CUDA_VISIBLE_DEVICES=""
     echo "Running NMoE diffusion preflight on CPU"
+elif [[ "${1:-}" == --inference ]]; then
+    : "${DIFFUSION_INFERENCE_CHECKPOINT:?Pass a checkpoint to submit_diffusion_inference.sh}"
+    inference=true
+    shift
+elif [[ "${1:-}" == --train ]]; then
+    training_entrypoint=scripts/diffusion_train.py
+    shift
 fi
 
 project_dir="${NUCLEUS_PROJECT_DIR:-/pub/tanishs4/NUCLEUS}"
@@ -79,6 +88,11 @@ if "$preflight"; then
     exec python scripts/diffusion.py "${diffusion_args[@]}" "$@" +diffusion_preflight=true
 fi
 
+if "$inference"; then
+    exec python scripts/diffusion_inference.py "${diffusion_args[@]}" "$@" \
+        'diffusion_checkpoint_path=${oc.env:DIFFUSION_INFERENCE_CHECKPOINT}'
+fi
+
 python -c 'import torch; print("torch", torch.__version__, "cuda", torch.version.cuda, "avail", torch.cuda.is_available(), torch.cuda.get_device_name(0))'
 echo "diffusion start!"
-exec bash slurm-hpc3/run_diffusion_requeue.sh python scripts/diffusion.py "${diffusion_args[@]}" "$@"
+exec bash slurm-hpc3/run_diffusion_requeue.sh python "$training_entrypoint" "${diffusion_args[@]}" "$@"

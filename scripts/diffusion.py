@@ -8,7 +8,6 @@ import h5py
 import numpy as np
 import torch
 import wandb
-from diffusers.models.unets.unet_2d import UNet2DModel
 from diffusers.schedulers.scheduling_flow_match_euler_discrete import FlowMatchEulerDiscreteScheduler
 import hydra
 from omegaconf import DictConfig, OmegaConf
@@ -21,6 +20,7 @@ from nucleus.data.layout import convert_layout
 from nucleus.data.normalize import Normalizer, get_normalizer
 from nucleus.data.sim_params import load_sim_params
 from nucleus.models import get_model_class
+from nucleus.models.diffusion_unet import build_diffusion_unet, load_rollout_unet
 from nucleus.models.legacy_diffusion_checkpoint import load_legacy_diffusion_model
 from nucleus.plot.plotting import plot_rollout
 from nucleus.test import TestResults
@@ -33,6 +33,9 @@ from nucleus.utils.physical_metrics import physical_metrics, bubble_metrics
 from nucleus.plot.diffusion_gif import save_diffusion_gif, save_rollout_gif
 from einops import rearrange
 from pathlib import Path
+
+
+DIFFUSION_NOISE_STD = 0.5
 
 
 def log_sdf_comparison(run, metric_prefix, variants, target, dx, dy, start_frame):
@@ -184,7 +187,13 @@ def run_preflight(cfg: DictConfig) -> None:
 
 
 @hydra.main(version_base=None, config_path="../config", config_name="diffusion")
-def main(cfg: DictConfig):
+def main(cfg: DictConfig) -> None:
+    run(cfg)
+
+
+def run(cfg: DictConfig, *, training_only: bool = False) -> None:
+    if training_only and cfg.get("diffusion_checkpoint_path"):
+        raise ValueError("Use diffusion_resume_path to resume training.")
     run_config = OmegaConf.to_container(cfg, resolve=True)
     if cfg.get("diffusion_preflight", False):
         run_preflight(cfg)
@@ -197,65 +206,23 @@ def main(cfg: DictConfig):
         "epochs": 1000,
         "num_train_timesteps": 100,
         "num_inference_steps": 50,
+        "diffusion_noise_std": DIFFUSION_NOISE_STD,
     })
     with PreemptionHandler() as preemption:
         with wandb.init(
             entity="hpcforge",
             project="diffusion",
             config=run_config,
+            job_type="inference" if cfg.get("diffusion_checkpoint_path") else "training",
         ) as run:
-            run_diffusion(cfg, run, preemption)
+            run_diffusion(cfg, run, preemption, training_only=training_only)
 
 
-def run_diffusion(
-    cfg: DictConfig, run: wandb.sdk.wandb_run.Run, preemption: PreemptionHandler
+def train_diffusion_unet(
+    cfg, run, preemption, model, unet, scheduler, normalizer, layout, device,
+    resume_path, _flatten,
 ) -> None:
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    random.seed(cfg.seed)
-    np.random.seed(cfg.seed)
-    torch.manual_seed(cfg.seed)
-
-    # Stamp each run's outputs with dataset/date/job id so successive runs don't
-    # overwrite each other, matching the convention in scripts/train.py.
-    run_id_parts = ["diffusion", str(cfg.data_cfg.dataset).lower(), date.today().strftime("%Y-%m-%d")]
-    if os.getenv("SLURM_JOB_ID") is not None:
-        run_id_parts.append(os.getenv("SLURM_JOB_ID"))
-    run_dir = Path(cfg.log_dir) / "_".join(run_id_parts)
-    checkpoint_override = cfg.get("diffusion_resume_path") or os.getenv("DIFFUSION_RESUME_PATH")
-    if checkpoint_override:
-        resume_path = Path(checkpoint_override)
-    elif os.getenv("SLURM_JOB_ID"):
-        resume_path = Path(cfg.log_dir) / f"diffusion_{os.environ['SLURM_JOB_ID']}" / "last.pt"
-    else:
-        resume_path = run_dir / "last.pt"
     run_dir = resume_path.parent
-    run_dir.mkdir(parents=True, exist_ok=True)
-    print(f"writing diffusion outputs to {run_dir}", flush=True)
-    run.summary["run_dir"] = str(run_dir)
-
-    normalizer = get_normalizer(OmegaConf.to_container(cfg.normalizer_cfg, resolve=True))
-    layout = cfg.model_cfg.get("layout", "t h w c")
-    num_fields = len(cfg.data_cfg.output_fields)
-    window_length = cfg.history_time_window
-    if cfg.history_time_window != cfg.future_time_window or cfg.time_step != 1:
-        raise ValueError("Diffusion rollout requires equal history/future windows and time_step=1.")
-    if list(cfg.data_cfg.input_fields) != list(cfg.data_cfg.output_fields):
-        raise ValueError("Diffusion feedback requires matching input/output fields.")
-
-    model = load_legacy_diffusion_model(
-        cfg.checkpoint_path,
-        model_cfg=OmegaConf.to_container(cfg.model_cfg, resolve=True),
-    ).to(device)
-    loaded_model_name = getattr(model, "_model_name", cfg.model_cfg.name)
-    if loaded_model_name != cfg.model_cfg.name:
-        raise ValueError(
-            f"Checkpoint contains {loaded_model_name}, but model_cfg selects "
-            f"{cfg.model_cfg.name}. Set checkpoint_path to a checkpoint trained "
-            "with the selected model architecture."
-        )
-    model.eval()
-    model.requires_grad_(False)
-
     train_dataset = InMemForecastDataset(
         filenames=cfg.data_cfg.train_paths,
         input_fields=cfg.data_cfg.input_fields,
@@ -281,17 +248,6 @@ def run_diffusion(
         collate_fn=collate,
     )
 
-    unet = UNet2DModel(
-        sample_size=None,
-        in_channels=3 * window_length * num_fields,
-        out_channels=window_length * num_fields,
-        block_out_channels=(64, 128, 256, 512),
-        layers_per_block=2,
-        norm_num_groups=32,
-    ).to(device)
-
-    scheduler = FlowMatchEulerDiscreteScheduler(num_train_timesteps=100)
-
     #lr reduce over time
     lr = cfg.get("lr", 2.5e-4)
     lr_warmup_steps = cfg.get("lr_warmup_steps", 150)
@@ -307,17 +263,6 @@ def run_diffusion(
         return min_lr_ratio + (1.0 - min_lr_ratio) * cosine
 
     lr_scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, _lr_lambda)
-
-    def _flatten(x):
-        if layout == "t h w c":
-            return rearrange(x, "b t h w c -> b (t c) h w")
-        return rearrange(x, "b t c h w -> b (t c) h w")
-
-    def _unflatten(x):
-        if layout == "t h w c":
-            return rearrange(x, "b (t c) h w -> b t h w c", t=window_length)
-        return rearrange(x, "b (t c) h w -> b t c h w", t=window_length)
-
 
     #training
     unet.train()
@@ -350,8 +295,7 @@ def run_diffusion(
                 0, scheduler.config.num_train_timesteps,
                 (inp_flat.shape[0],), device=device,
             )
-            #NOISE MOD
-            noise = 0.5*torch.randn_like(tgt_flat)
+            noise = DIFFUSION_NOISE_STD * torch.randn_like(tgt_flat)
             sigma_1d = scheduler.sigmas.to(device)[timesteps]
             # unet_timesteps uses the scheduler's actual convention (sigma * num_train_timesteps),
             # the same thing `scheduler.timesteps` holds and what the inference loop feeds in --
@@ -413,7 +357,90 @@ def run_diffusion(
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
-    print("Released training data; starting rollout", flush=True)
+    print("Released training data", flush=True)
+
+
+def run_diffusion(
+    cfg: DictConfig,
+    run: wandb.sdk.wandb_run.Run,
+    preemption: PreemptionHandler,
+    *,
+    training_only: bool = False,
+) -> None:
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    random.seed(cfg.seed)
+    np.random.seed(cfg.seed)
+    torch.manual_seed(cfg.seed)
+
+    # Stamp each run's outputs with dataset/date/job id so successive runs don't
+    # overwrite each other, matching the convention in scripts/train.py.
+    inference_checkpoint = cfg.get("diffusion_checkpoint_path")
+    run_kind = "diffusion_inference" if inference_checkpoint else "diffusion"
+    run_id_parts = [run_kind, str(cfg.data_cfg.dataset).lower(), date.today().isoformat()]
+    if os.getenv("SLURM_JOB_ID") is not None:
+        run_id_parts.append(os.getenv("SLURM_JOB_ID"))
+    run_dir = Path(cfg.log_dir) / "_".join(run_id_parts)
+    checkpoint_override = cfg.get("diffusion_resume_path") or os.getenv("DIFFUSION_RESUME_PATH")
+    if inference_checkpoint:
+        resume_path = None
+    elif checkpoint_override:
+        resume_path = Path(checkpoint_override)
+    elif os.getenv("SLURM_JOB_ID"):
+        resume_path = Path(cfg.log_dir) / f"diffusion_{os.environ['SLURM_JOB_ID']}" / "last.pt"
+    else:
+        resume_path = run_dir / "last.pt"
+    if resume_path is not None:
+        run_dir = resume_path.parent
+    run_dir.mkdir(parents=True, exist_ok=True)
+    print(f"writing diffusion outputs to {run_dir}", flush=True)
+    run.summary["run_dir"] = str(run_dir)
+
+    normalizer = get_normalizer(OmegaConf.to_container(cfg.normalizer_cfg, resolve=True))
+    layout = cfg.model_cfg.get("layout", "t h w c")
+    num_fields = len(cfg.data_cfg.output_fields)
+    window_length = cfg.history_time_window
+    if cfg.history_time_window != cfg.future_time_window or cfg.time_step != 1:
+        raise ValueError("Diffusion rollout requires equal history/future windows and time_step=1.")
+    if list(cfg.data_cfg.input_fields) != list(cfg.data_cfg.output_fields):
+        raise ValueError("Diffusion feedback requires matching input/output fields.")
+
+    model = load_legacy_diffusion_model(
+        cfg.checkpoint_path,
+        model_cfg=OmegaConf.to_container(cfg.model_cfg, resolve=True),
+    ).to(device)
+    loaded_model_name = getattr(model, "_model_name", cfg.model_cfg.name)
+    if loaded_model_name != cfg.model_cfg.name:
+        raise ValueError(
+            f"Checkpoint contains {loaded_model_name}, but model_cfg selects "
+            f"{cfg.model_cfg.name}. Set checkpoint_path to a checkpoint trained "
+            "with the selected model architecture."
+        )
+    model.eval()
+    model.requires_grad_(False)
+
+    def _flatten(x):
+        if layout == "t h w c":
+            return rearrange(x, "b t h w c -> b (t c) h w")
+        return rearrange(x, "b t c h w -> b (t c) h w")
+
+    def _unflatten(x):
+        if layout == "t h w c":
+            return rearrange(x, "b (t c) h w -> b t h w c", t=window_length)
+        return rearrange(x, "b (t c) h w -> b t c h w", t=window_length)
+
+    scheduler = FlowMatchEulerDiscreteScheduler(num_train_timesteps=100)
+    if inference_checkpoint:
+        print(f"Loading diffusion U-Net from {inference_checkpoint}", flush=True)
+        unet = load_rollout_unet(Path(inference_checkpoint), window_length * num_fields, device)
+    else:
+        unet = build_diffusion_unet(window_length * num_fields).to(device)
+        train_diffusion_unet(
+            cfg, run, preemption, model, unet, scheduler, normalizer, layout,
+            device, resume_path, _flatten,
+        )
+
+    if training_only:
+        return
 
     #inference
     unet.eval()
@@ -430,7 +457,7 @@ def run_diffusion(
             pretrained_rollout = data.preds.squeeze(0)
         print(f"Loaded pretrained rollout with shape {pretrained_rollout.shape}")
 
-    save_dir = run_dir / "10k_step_diffusion_rollout"
+    save_dir = run_dir / ("rollout" if inference_checkpoint else "10k_step_diffusion_rollout")
     save_dir.mkdir(parents=True, exist_ok=True)
     sdf_absolute_error_sum = 0.0
     sdf_value_count = 0
@@ -509,7 +536,7 @@ def run_diffusion(
                     pred_raw = predict_surrogate(model, batch, normalizer, layout)
                 pred_flat = _flatten(pred_raw)
 
-                noisy = torch.randn_like(pred_flat)
+                noisy = DIFFUSION_NOISE_STD * torch.randn_like(pred_flat)
                 for idx, t in enumerate(scheduler.timesteps):
                     model_input = torch.cat([inp_flat, pred_flat, noisy], dim=1)
                     pn = unet(model_input, torch.full((1,), t, device=device, dtype=torch.float32)).sample

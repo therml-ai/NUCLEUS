@@ -20,6 +20,8 @@ export HYDRA_FULL_ERROR=1
 echo "Starting job ${SLURM_JOB_ID:-unknown} on $(hostname)"
 
 preflight=false
+inference=false
+training_entrypoint=scripts/diffusion.py
 dependency_extra=cu128
 if [[ "${1:-}" == --preflight || "${1:-}" == --local-preflight ]]; then
     preflight=true
@@ -29,12 +31,14 @@ if [[ "${1:-}" == --preflight || "${1:-}" == --local-preflight ]]; then
     shift
     export CUDA_VISIBLE_DEVICES=""
     echo "Running single-bubble diffusion preflight on CPU"
+elif [[ "${1:-}" == --inference ]]; then
+    : "${DIFFUSION_INFERENCE_CHECKPOINT:?Pass a checkpoint to submit_diffusion_inference.sh}"
+    inference=true
+    shift
+elif [[ "${1:-}" == --train ]]; then
+    training_entrypoint=scripts/diffusion_train.py
+    shift
 fi
-if ! "$preflight" && (( $# )); then
-    echo "Usage: bash $0 [--preflight|--local-preflight [Hydra overrides...]]" >&2
-    exit 2
-fi
-
 project_dir="${NUCLEUS_PROJECT_DIR:-/pub/tanishs4/NUCLEUS}"
 cd "$project_dir"
 echo "Running single-bubble diffusion from $PWD"
@@ -81,6 +85,10 @@ if "$preflight"; then
     exec python scripts/diffusion.py "${diffusion_args[@]}" "$@" +diffusion_preflight=true
 fi
 
-python -c 'import torch; print("torch", torch.__version__, "cuda", torch.version.cuda, "avail", torch.cuda.is_available(), torch.cuda.get_device_name(0))'
+if "$inference"; then
+    exec python scripts/diffusion_inference.py "${diffusion_args[@]}" "$@" \
+        'diffusion_checkpoint_path=${oc.env:DIFFUSION_INFERENCE_CHECKPOINT}'
+fi
+
 echo "diffusion start!"
-exec bash slurm-hpc3/run_diffusion_requeue.sh python scripts/diffusion.py "${diffusion_args[@]}"
+exec bash slurm-hpc3/run_diffusion_requeue.sh python "$training_entrypoint" "${diffusion_args[@]}" "$@"

@@ -42,6 +42,7 @@ echo "diffusion start!"
 exec bash slurm-hpc3/run_diffusion_requeue.sh python scripts/diffusion.py \
     checkpoint_path=/pub/tanishs4/bubbleformer_logs/neighbor_moe_poolboiling64_2026-09-25_56787438/checkpoints/last.ckpt \
     max_steps=30000 \
-    log_dir=/pub/tanishs4/bubbleformer_logs/neighbor_moe_poolboiling64_2026-09-25_56787438/checkpoints
+    log_dir=/pub/tanishs4/bubbleformer_logs/neighbor_moe_poolboiling64_2026-09-25_56787438/checkpoints \
+    "$@"
 
 #may have to un-hardcode this oops
