@@ -25,5 +25,6 @@ command:
   - data.in_memory=true
   - loop.accumulate_grad_batches=1
   - loop.max_steps=20000
-  - log_dir=/pub/shrujans/nucleus_logs
+  - checkpoint_dir=/pub/afeeney/nucleus_logs
+  - log_dir=/pub/afeeney/nucleus_logs
   - ${args_no_hyphens}
