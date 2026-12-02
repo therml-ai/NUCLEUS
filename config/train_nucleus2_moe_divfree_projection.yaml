@@ -13,6 +13,10 @@ checkpoint_path:
 # start a new run from this checkpoint's model weights, with a fresh optimizer,
 # schedule and step count, e.g. to finetune with different runtime options
 finetune_checkpoint_path:
+# name of the run directory under log_dir and checkpoint_dir, and the wandb run id;
+# by default the model name, date and SLURM job id. A resubmitted job passes its
+# first job's name to keep writing to the same run.
+run_name:
 seed: 42
 # run a few steps on whatever device is available, without wandb, checkpoints or
 # DataLoader worker processes, to check the training loop

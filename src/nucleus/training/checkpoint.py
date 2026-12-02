@@ -1,5 +1,6 @@
 import dataclasses
 import math
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Union
@@ -43,6 +44,7 @@ class CheckpointManager:
 
     def _save(self, name: str, state: TrainingState) -> Path:
         path = self.directory / name
+        partial_path = path.with_name(path.name + ".partial")
         torch.save(
             {
                 "model": self.model.state_dict(),
@@ -50,8 +52,11 @@ class CheckpointManager:
                 "state": dataclasses.asdict(state),
                 "config": self.config,
             },
-            path,
+            partial_path,
         )
+        # a job killed mid-save (SLURM's KILL after preemption) leaves only the partial
+        # file; the rename keeps the previous checkpoint until the new one is complete
+        os.replace(partial_path, path)
         return path
 
 

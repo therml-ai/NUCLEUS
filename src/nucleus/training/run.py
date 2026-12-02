@@ -115,15 +115,19 @@ def make_run_directories(cfg: DictConfig) -> tuple[Path, Path]:
     """The run's directories under cfg.log_dir and cfg.checkpoint_dir, sharing one name,
     each with the run's config: the log directory can be node-local scratch that goes
     when the job ends."""
-    parts = [cfg.model_cfg.name, date.today().isoformat()]
-    if os.getenv("SLURM_JOB_ID") is not None:
-        parts.append(os.environ["SLURM_JOB_ID"])
-    run_name = "_".join(parts)
+    run_name = cfg.run_name or default_run_name(cfg)
     directories = (Path(cfg.log_dir) / run_name, Path(cfg.checkpoint_dir) / run_name)
     for directory in directories:
         directory.mkdir(parents=True, exist_ok=True)
         OmegaConf.save(cfg, directory / "config.yaml")
     return directories
+
+
+def default_run_name(cfg: DictConfig) -> str:
+    parts = [cfg.model_cfg.name, date.today().isoformat()]
+    if os.getenv("SLURM_JOB_ID") is not None:
+        parts.append(os.environ["SLURM_JOB_ID"])
+    return "_".join(parts)
 
 
 def seed_everything(seed: int) -> None:
