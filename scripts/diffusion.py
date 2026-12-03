@@ -289,7 +289,7 @@ def train_diffusion_unet(
     resume_path, _flatten,
 ) -> None:
     run_dir = resume_path.parent
-    train_dataset = InMemForecastDataset(
+    train_dataset = ForecastDataset(
         filenames=cfg.data_cfg.train_paths,
         input_fields=cfg.data_cfg.input_fields,
         output_fields=cfg.data_cfg.output_fields,
