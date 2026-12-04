@@ -10,6 +10,8 @@
 #SBATCH --mem=96G
 #SBATCH --gres=gpu:RTX6000:1
 #SBATCH --time=12:00:00
+#SBATCH --mail-user=tanishs4@uci.edu
+#SBATCH --mail-type=BEGIN,END
 
 set -euo pipefail
 

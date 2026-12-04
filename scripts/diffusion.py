@@ -13,6 +13,7 @@ import torch
 import wandb
 from diffusers.schedulers.scheduling_flow_match_euler_discrete import FlowMatchEulerDiscreteScheduler
 import hydra
+from hydra.core.hydra_config import HydraConfig
 from omegaconf import DictConfig, OmegaConf
 from torch.utils.data import BatchSampler, DataLoader, RandomSampler
 
@@ -38,7 +39,7 @@ from einops import rearrange
 from pathlib import Path
 
 
-DIFFUSION_NOISE_STD = 0.5
+DIFFUSION_NOISE_STD = 0.25
 
 
 def log_sdf_comparison(run, metric_prefix, variants, target, dx, dy, start_frame):
@@ -216,6 +217,28 @@ def attach_slurm_logs(run: wandb.sdk.wandb_run.Run) -> None:
             print(f"Could not attach Slurm log {path}: {error}", flush=True)
 
 
+def save_run_changes(run, cfg: DictConfig, job_type: str) -> None:
+    overrides = HydraConfig.get().overrides.task if HydraConfig.initialized() else []
+    lines = [
+        f"Run type: {job_type}",
+        f"Dataset: {cfg.data_cfg.dataset}",
+        f"Diffusion noise standard deviation: {DIFFUSION_NOISE_STD}",
+    ]
+    if job_type == "training":
+        lines.extend([
+            "Training loader: ForecastDataset (on-demand HDF5 reads)",
+            f"Configured batch size: {cfg.batch_size}",
+            f"Maximum training steps: {cfg.max_steps}",
+        ])
+    if cfg.get("run_changes"):
+        lines.extend(["", "Run notes", cfg.run_changes])
+    lines.extend(["", "Hydra overrides"])
+    lines.extend(overrides or ["None"])
+    path = Path(run.dir) / "changes.txt"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    run.save(path, base_path=path.parent, policy="now")
+
+
 def run(cfg: DictConfig, *, training_only: bool = False) -> None:
     if training_only and cfg.get("diffusion_checkpoint_path"):
         raise ValueError("Use diffusion_resume_path to resume training.")
@@ -233,13 +256,15 @@ def run(cfg: DictConfig, *, training_only: bool = False) -> None:
         "num_inference_steps": 50,
         "diffusion_noise_std": DIFFUSION_NOISE_STD,
     })
+    job_type = "inference" if cfg.get("diffusion_checkpoint_path") else "training"
     with PreemptionHandler() as preemption:
         with wandb.init(
             entity="hpcforge",
             project="diffusion",
             config=run_config,
-            job_type="inference" if cfg.get("diffusion_checkpoint_path") else "training",
+            job_type=job_type,
         ) as run:
+            save_run_changes(run, cfg, job_type)
             attach_slurm_logs(run)
             try:
                 run_diffusion(cfg, run, preemption, training_only=training_only)
